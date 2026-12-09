@@ -7,10 +7,10 @@
 | | |
 |---|---|
 | Upstream | `Artificial-Pancreas/iAPS` `main` |
-| Fork | `macconnellk/iAPS` `main` (last custom commit `3f0a2533`, Nov 7 2026) |
-| Middleware repo | `macconnellk/middleware`, file `ClaudeMiddleware` (**v2.4**, Nov 8) |
+| Fork | `macconnellk/iAPS` `main` (last custom commit `b70cb85`, Dec 4 2026: F6) |
+| Middleware repo | `macconnellk/middleware`, file `ClaudeMiddleware` (**v2.4.1**, Dec 8) |
 | Divergence (Nov 7) | 7 custom files. **5 upstream commits not merged:** 8.3.92 version bump (`Config.xcconfig`), "Pre iOS 26 color update" (`ViewModifiers.swift`), and workflow changes. None touches a custom file |
-| On Ben's phone | **TestFlight build 210** (installed Nov 7, 9:45 AM) |
+| On Ben's phone | **TestFlight build 210** (installed Nov 7, 9:45 AM). Build 211 (F6) is on the test phone only until F6 B1 passes; TestFlight automatic updates are off on Ben's phone |
 
 ## 1. Summary
 
@@ -22,14 +22,15 @@
 | **F2** | Constant-rate minimum carb absorption ("carb floor") | `FreeAPS/Resources/javascript/prepare/profile.js` | ≤206 → 210 | Low: one block at the end of `generate()` |
 | **F3** | Bolus calculator: falling-glucose trend guard, pacing fix, TG note marker | `FreeAPS/Sources/Modules/Bolus/BolusStateModel.swift`, `.../Bolus/View/AlternativeBolusCalcRootView.swift` | ≤206 → 210 | **High:** upstream edits these files often |
 | **F4** | Remote-command poll bypasses the URL cache (Spec G) | `FreeAPS/Sources/Services/Network/NightscoutAPI.swift` | 208 → 210 | Low: one line |
-| **F5** | Override presets uploaded to Nightscout (Spec H) | `FreeAPS/Sources/Services/Network/NightscoutManager.swift`, `FreeAPS/Sources/Models/NightscoutStatus.swift` | 210 | Medium: hooks `uploadProfileAndSettings` and `uploadStatus` |
+| **F5** | Override presets uploaded to Nightscout (Spec H) | `FreeAPS/Sources/Services/Network/NightscoutManager.swift`, `FreeAPS/Sources/Models/NightscoutStatus.swift` | 210 → 211 | Medium: hooks `uploadProfileAndSettings` and `uploadStatus` |
+| **F6** | Remote-command check after every loop (Spec F6) | `FreeAPS/Sources/APS/FetchAnnouncementsManager.swift` | 211 (test phone; Ben's phone pending B1) | Low: one file, `subscribe()` plus 3 private helpers; upstream last touched it in 8.0.3 |
 
 ### Outside the fork's code
 
 | ID | Change | Lives in | Current |
 |---|---|---|---|
-| **M1** | Middleware: **sleep mode (changes dosing overnight)**, status line, autoISF settings token | **Canonical: `macconnellk/middleware` → `ClaudeMiddleware`.** Runs from the iAPS in-app editor (Settings → Middleware). Tweaker copy: `middleware/spec-e/middleware_v2.3.js` | **v2.4** (Nov 8) |
-| **S1** | Preset Scheduler: Google Calendar "iAPS Presets" → Nightscout announcement → iAPS starts the preset | Google Apps Script. Source: Tweaker `preset-scheduler/` | **v1.5** (live Nov 10) |
+| **M1** | Middleware: **sleep mode (changes dosing overnight)**, status line, autoISF settings token | **Canonical: `macconnellk/middleware` → `ClaudeMiddleware`.** Runs from the iAPS in-app editor (Settings → Middleware). Tweaker copy: `middleware/spec-e/middleware_v2.4.1.js` | **v2.4.1** (Dec 8) |
+| **S1** | Preset Scheduler: Google Calendar "iAPS Presets" → Nightscout announcement → iAPS starts the preset | Google Apps Script. Source: Tweaker `preset-scheduler/` | **v1.6** (live Nov 20) |
 | **P1** | Settings the custom code depends on | Ben's phone | See §4 |
 
 **Retired:** iOS Shortcuts automations that started presets (turned off Nov 7; the calendar is now the only automatic trigger).
@@ -124,12 +125,30 @@
   - Device check Nov 7: 24 presets uploaded, Nightscout Pro keeps the field, no repeat uploads.
 - **Read by:** tool v4.2.5 `presetCatalog`.
 
+### F6 — Remote-command check after every loop (Spec F6)
+
+- **Why:** while the phone is locked, iAPS's 4-minute command check barely runs. Its `DispatchTimer` runs on an uptime clock that stops while the phone sleeps, and nothing ties it to the loop. A command not fetched within 10 min expires unseen. Ben's phone on Dec 4: locked gaps between checks had a median of 9.5 min and a maximum of 39.7 min; 47 % of school-day minutes would have lost a new command. This was behind the scheduler's UNVERIFIED starts (DEF-299).
+- **What:** in `FetchAnnouncementsManager.subscribe()`, each successful loop (`apsManager.lastLoopDateSubject`) also triggers the check.
+  - The 4-min timer is unchanged.
+  - One check at a time; the in-flight flag expires after 180 s.
+  - A loop trigger is skipped within 60 s of a check.
+  - The loop path is gated on `nightscoutFetchEnabled`, plus the existing `allowAnnouncements` guard.
+  - Each check runs in its own background task, "Fetch announcements".
+  - The sink runs on `processQueue`, so enactment is serial.
+  - New log lines: `Announcement fetch trigger: loop|timer` and `… skipped: previous fetch in flight`.
+- **Commit:** `b70cb85` (Dec 4). Build **211**.
+- **Spec and tests:**
+  - Tweaker `iaps-fork/loop-fetch/` (spec, production file and `.orig`, `run_f6_static_check.sh` S1–S6, finding `iaps-fork/remote-cache/finding_locked_phone_poll_2026-12-04.md`).
+  - Phase A (test phone) accepted Dec 8. B0 reproduced on Ben's phone (Dec 4).
+  - **Pending:** B1 ×3 and B2 on Ben's phone, then the 14-day close (spec §9).
+- **Test rule:** the test phone and Ben's phone share Nightscout. No test cancel commands; test with `sendTestAnnouncement` (TEST A) only, never from a calendar event's start to 25 min after it.
+
 ## 3. Outside the fork
 
-### M1 — Middleware (v2.3)
+### M1 — Middleware (v2.4.1)
 
 - **Runs:** inside iAPS every loop (`middleware(iob, currenttemp, glucose, profile, autosens, meal, reservoir, clock)`), from the in-app editor.
-- **Canonical source:** `macconnellk/middleware`, file `ClaudeMiddleware` (v2.3 header). Paste that file into the editor to deploy. **Update the repo first, then the phone.**
+- **Canonical source:** `macconnellk/middleware`, file `ClaudeMiddleware` (v2.4.1 header). Paste that file into the editor to deploy. **Update the repo first, then the phone.**
 - **Sleep mode as it ran in v2.3 (until Nov 8),** from 21:00 to 03:00, when BG ≤ 140:
   - SMB and UAM are turned off, and the target is raised by 10. With an override target active and no temp target, the raise stacks on the override target.
   - **Hypo mode:** if IOB ≤ 0.1 U as well, the target goes up 40 more (+50 in total), and basal is scaled by a factor depending on BG and IOB:
@@ -163,11 +182,17 @@
     - **Tests:** harness 79/0 + 28/0, mutants 3/3 (`RUN_v2.4.md`).
     - **Rollback:** paste `middleware_v2.3.js` (md5 b82dfd5e).
     - **Watch:** two weeks against the Nov 7 baseline (hypo 55/76/47 % at 00/01/02 → ≤ 15 %; 02:00–04:00 peak median ≤ 150; hour 3 TIR ≥ 55 %), read through tool v4.2.6/v4.2.7.
+  - **v2.4.1** (Dec 8, Spec MW-2.4.1 r1 and the PM ruling `middleware/spec-e/pm_ruling_mw_v2.4.1.md`, option 2): hypo-mode entry ceiling `hbg` 120 → 110. Step 1 of 3; steps 2 (`hd15` −8 → −12) and 3 (`hraise` 40 → 25) are not in it.
+    - **Why:** over the 7 days to Dec 8 (tool v4.2.11), hypo mode ran in 33 % of 00:00 loops and 26 % of 01:00 loops against the ≤ 15 % watch target. The BG ≤ 120 gate caught ordinary post-dinner settling at 100–120, withheld about 0.4–0.5 U per episode, and was followed by a 02:00–04:00 rebound to 130–160.
+    - **What:** entry only. The severity scale stays at 120 as a new CONFIG value `hypoSevBG` (printed `sbg=120`), so severity at BG ≤ 110 is unchanged from v2.4. The IOB and fall gates, fall memory, window, base mode, SMB gating, `hraise`, `bmin`, `low` and `step` are unchanged. Release reconstruction uses the new ceiling, so an episode is not remembered under 120.
+    - **Tests:** harness 88/0 + 28/0, mutants 5/5 (`RUN_v2.4.1.md`). They include T1–T8 and the D1 differential against v2.4: 809 of 16,341 calls differ, 709 entries at BG 111–120 and 100 holds remembered from them, with 0 severity differences at BG ≤ 110.
+    - **Rollback:** paste `middleware_v2.4.js` (md5 808457f3), or set `hypoBG` back to 120. Owner-ratified trigger: any CGM under 70 between 21:00 and 03:30 on a no-activity night, not shape-flagged and not refuted by fingerstick. The MW24-night trigger (→ v2.3) is unchanged.
+    - **Watch (nightly review):** 4 clean nights: hypo share in hours 0–1 ≤ 15 % (from 33 / 26 %), hour 2 mean ≤ 140 (from 145), hours 0–3 TIR up from 55 / 80 / 52 / 74, no CGM under 70 between 21:00 and 03:30.
 - **Why it matters:** the tool reads the status line (override, ISF/CR, `Carb floor`, `COB held`, `AISF`) from the devicestatus `reason`.
 - **Specs:** Tweaker `middleware/spec-e/` (Spec E, E.1, F, harnesses).
 - **Rollback:** paste the previous version's file into the editor.
 
-### S1 — Preset Scheduler (v1.5)
+### S1 — Preset Scheduler (v1.6)
 
 - **Flow:** Google Calendar "iAPS Presets" → Apps Script, every 5 min → Nightscout `override:<name>` announcement → iAPS starts the preset (needs F4).
 - **Statuses:** VERIFIED, UNVERIFIED, RETRYING, SKIPPED_ACTIVE, SKIPPED_PENDING, SKIPPED_STALE, SKIPPED_UNKNOWN, REJECTED_TITLE, MISSED, NOOP_CANCEL, ERROR.
@@ -175,11 +200,13 @@
   - **Retries:** transient skips are retried every run until start + 15 min. RETRYING, SENT ON RETRY and the closing notices (NO ACTION NEEDED, CONFIRMED) go out at normal priority; the v1.4 alert only on final failure.
   - **Replace:** an event may replace a running override the scheduler owns: its own VERIFIED preset, or that preset's successor started on time, per F5's `iapsOverridePresets`. Ownership also needs the status % to match, the parent's end-with-carbs and both glucose thresholds off, the parent's record at full length, no other override uploaded since the command, and 15 min of steady status uploads.
   - Hand-started overrides are never replaced. Double-headers need no cancel event.
-- **Depends on:** F4 (remote commands are fetched) and F5 (the preset list, for ownership; without it the scheduler falls back to v1.4 behaviour plus retries).
+- **v1.6 (DEF-308):** VERIFIED preset entries are kept in HANDLED, compacted, for 24 h after their event start (other entries still go at 6 h), so the scheduler owns a preset it started for as long as the preset runs. That covers Pod Day 1 ISF (1155 min), replaced the next morning. The ownership guards are unchanged.
+- **Depends on:** F4 (remote commands are fetched; F6, once on Ben's phone, makes that work while it is locked) and F5 (the preset list, for ownership; without it the scheduler falls back to v1.4 behaviour plus retries).
 - **Alerts:** silent from 10 PM to 7 AM.
-- **Source and setup:** Tweaker `preset-scheduler/` (`SETUP.md`, the spec in `Specs/iaps-and-scheduler-specs/`; rollback files in `preset-scheduler/rollback-v1.4/`).
+- **Source and setup:** Tweaker `preset-scheduler/` (`SETUP.md`, the spec in `Specs/iaps-and-scheduler-specs/`; rollback files in `preset-scheduler/rollback-v1.5/` and `rollback-v1.4/`).
   - Production cutover Nov 6 (v1.4): NOOP posted 5:12 PM, started 5:20 PM, VERIFIED.
   - v1.5 deployed Nov 10, preflight all PASS at 12:18 PM. T-R1 was replaced by a live check at the first double-header (owner decision, Nov 10): about 5 min after game 2's start, the game preset should be running.
+  - v1.6 deployed Nov 20 (by 1:39 PM; only `scheduler_core` was swapped). Live check: the first pod-day-1 PE day, when the 09:55 Exercise Mode replaces Pod Day 1 ISF, or the first Night Correct replaced more than 6 h after its start.
 
 ## 4. Settings the custom code depends on (P1)
 
@@ -190,7 +217,7 @@
 | `overrideFactor` | F3 | Upfront fraction of the gross meal requirement; SMBs deliver the rest | 0.7 |
 | Remote control | F4, S1 | Must be on for scheduler commands | on |
 | `allowOneMinuteGlucose` | M1 (v2.4 fall memory, Δ15) | Off means glucose readings at least 4.5 min apart | off (5-minute readings) |
-| Sleep-mode settings (v2.4) | M1 | `SLEEP[v1 win=2100-0330 base=140 raise=10 taper=30 smbiob=0.00 hiob=0.00 hd15=-8 mem=20 hbg=120 low=70 proj=2 hraise=40 bmin=0.60 soft=0 ramp=30 step=20]`; `step` must stay ≥ 17 | in `ClaudeMiddleware` CONFIG, printed on every status line |
+| Sleep-mode settings (v2.4.1) | M1 | `SLEEP[v1 win=2100-0330 base=140 raise=10 taper=30 smbiob=0.00 hiob=0.00 hd15=-8 mem=20 hbg=110 sbg=120 low=70 proj=2 hraise=40 bmin=0.60 soft=0 ramp=30 step=20]`; `step` must stay ≥ 17; `sbg` is the severity scale, kept at 120 when `hbg` moves | in `ClaudeMiddleware` CONFIG, printed on every status line |
 | Override presets | F5, S1, review | Names must be exact; no `:`, `&`, `<` or `>` | 24 presets (Nov 7), uploaded by F5 |
 
 ## 5. Upstream merge checklist
@@ -204,7 +231,8 @@ Before merging upstream into the fork:
    - F3: `fallingGlucoseScale`, the gross/net pacing block and `annotateGuardReduction`
    - F4: the `cachePolicy` line
    - F5: the catalog types and the two hooks
-4. **Re-run the harnesses:** F1 (`run_cob_clamp_harness.sh`), F4 (`run_announcement_cache_harness.sh`), F5 (`run_spec_h_harness.sh`).
+   - F6: the `loopTrigger` block in `subscribe()` and `finishFetch` / `beginFetchTask` / `endFetchTask`
+4. **Re-run the harnesses:** F1 (`run_cob_clamp_harness.sh`), F4 (`run_announcement_cache_harness.sh`), F5 (`run_spec_h_harness.sh`), F6 (`run_f6_static_check.sh`).
 5. Bump the build, then put it on the test phone before Ben's.
 6. **Update §1 and §6 of this file in the same upload.**
 
@@ -215,6 +243,7 @@ Before merging upstream into the fork:
 | 206 | Sep 28 2026 | 8.3.6 | F1 (revision not recorded), F2, F3 |
 | 208 | Nov 6 2026 | 8.3.9 | F1, F2, F3 (identical lines to 206), **+F4** |
 | 210 | Nov 7 2026 | 8.3.9 | F1–F4, **+F5** |
+| 211 | Dec 4 2026 | 8.3.92 (as reported by the build) | F1–F5, **+F6**. Test phone only until F6 B1 passes |
 
 **F1 as carried in 208 and 210 is the Sep 28 rewrite (`state.v2`). That is the intended version.**
 
@@ -222,4 +251,4 @@ Before merging upstream into the fork:
 
 - **Upstream lag:** 5 commits (8.3.92). Merge at the next build. Low risk, since no custom file is touched.
 - **Marker comments:** whether to add a one-line `// FORK: <ID>` marker to each custom block the next time each file is touched (owner decision pending).
-- **M1:** confirm that Tweaker's `middleware_v2.3.js` is byte-identical to the repo's `ClaudeMiddleware`. The headers match.
+- **Build tooling:** fork fastlane 2.236.1 treats a successful TestFlight upload as a failure (seen on build 211). Pin `~> 2.241.2`, as upstream `dev` does, at the next upstream merge.
